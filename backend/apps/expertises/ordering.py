@@ -1,12 +1,15 @@
 from apps.common.ordering import ordered_rows,ordering_key
+from .registry_columns import COLUMNS, projected_rows
 
 STATES={'in_progress':'В производстве','suspended':'Приостановлена','completed':'Завершена','without_execution':'Без исполнения'}
 NATURES={'primary':'Первичная','repeated':'Повторная','additional':'Дополнительная'}
 
 def executors(work):
-    names=[item.employee.full_name for item in work.assignments.all() if item.ended_at is None]
-    history=getattr(work,'historical',None) if work.origin_kind=='historical' else None
-    return sorted(names or [item.employee.full_name for item in history.participants.all()] if history else names)
+    assignments = list(work.assignments.all())
+    if assignments:
+        return sorted(item.employee.full_name for item in assignments if item.ended_at is None)
+    history = getattr(work, 'historical', None) if work.origin_kind == 'historical' else None
+    return sorted(item.employee.full_name for item in history.participants.all()) if history else []
 
 FIELDS={
     'registration_number':lambda w:w.registration_number,
@@ -29,8 +32,12 @@ def registry_queryset(queryset):
         'appointment_nature','is_commission','state','historical__id','historical__expertise_id',
     ).prefetch_related(Prefetch('assignments',queryset=assignments),Prefetch('historical__participants',queryset=participants))
 
-def ordered_registry(queryset,params):
-    ordering=ordering_key(params,FIELDS)
+def ordered_registry(queryset, params, user, scopes):
+    ordering = ordering_key(params, FIELDS.keys() | COLUMNS.keys())
+    if ordering and ordering.removeprefix('-') not in FIELDS:
+        order = projected_rows(queryset, (), params, user, scopes)
+        works = {work.pk: work for work in registry_queryset(queryset)}
+        return [works[row['id']] for row in order if row['id'] in works]
     if not ordering:return queryset
     minimal=registry_queryset(queryset)
     return ordered_rows(minimal,ordering,FIELDS)

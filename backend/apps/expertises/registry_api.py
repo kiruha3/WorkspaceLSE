@@ -4,7 +4,8 @@ from rest_framework.response import Response
 from apps.accounts.policies import permission_scopes
 from .policies import expertise_scope_queryset
 from .query import filter_registry
-from .ordering import ordered_registry,registry_queryset
+from .ordering import ordered_registry, registry_queryset
+from .registry_columns import projected_rows, selected_fields
 
 def registry_data(work):
     history=getattr(work,'historical',None) if work.origin_kind=='historical' else None
@@ -23,8 +24,15 @@ def registry_data(work):
     }
 
 class ExpertiseRegistryView(GenericAPIView):
-    def get(self,request):
-        queryset=expertise_scope_queryset(request.user,'expertise.view',permission_scopes(request.user))
-        queryset=registry_queryset(filter_registry(queryset,request.query_params))
-        rows=[registry_data(work) for work in ordered_registry(queryset,request.query_params)]
-        return Response({'count':len(rows),'results':rows})
+    def get(self, request):
+        scopes = permission_scopes(request.user)
+        queryset = expertise_scope_queryset(request.user, 'expertise.view', scopes)
+        queryset = filter_registry(queryset, request.query_params, request.user, scopes)
+        fields = selected_fields(request.query_params)
+        if fields is None:
+            rows = [registry_data(work) for work in ordered_registry(
+                registry_queryset(queryset), request.query_params, request.user, scopes,
+            )]
+        else:
+            rows = projected_rows(queryset, fields, request.query_params, request.user, scopes)
+        return Response({'count': len(rows), 'results': rows})

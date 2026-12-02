@@ -1,5 +1,5 @@
 export type SortValue = string | number | boolean | Date | null | undefined | readonly SortValue[]
-export interface SortColumn<T = unknown> { key: string; label: string; value?: (row: T) => SortValue; sortable?: boolean }
+export interface SortColumn<T = unknown> { key: string; label: string; value?: (row: T) => SortValue; sortable?: boolean; width?: number; pinnedOffset?: number }
 const collator = new Intl.Collator('ru', {numeric:true, sensitivity:'base'})
 const blank = (value: SortValue) => value === null || value === undefined || value === ''
 function compare(a: SortValue, b: SortValue, direction=1): number {

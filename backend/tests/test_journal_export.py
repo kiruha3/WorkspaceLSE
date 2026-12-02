@@ -10,14 +10,14 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from apps.documents.models import Document
 from apps.expertises.models import (
-    Expertise, ExpertAssignment, HistoricalParticipant, HistoricalWork,
-    ResultRevision, WorkCaseDetails, WorkClosure,
+    Expertise, ExpertAssignment, HistoricalParticipant, HistoricalUnresolvedAllocation, HistoricalWork,
+    ResultRevision, UnresolvedAllocation, WorkCaseDetails, WorkClosure, WorkTimingFacts,
 )
 from apps.imports.models import ImportBatch, ImportRow
 from apps.imports.source import parse_journal
 from apps.intake.models import Material, Receipt
 from apps.issuance.models import IssuePackage, MaterialIssue, PackageCheck, PackageRevision
-from apps.references.models import Department, IssueMethod, Specialty
+from apps.references.models import Department, IssueMethod, Specialty, UnresolvedQuestionReason
 
 pytestmark = pytest.mark.django_db
 URL = '/api/v1/expertises/export.xlsx'
@@ -333,3 +333,150 @@ def test_own_export_includes_historical_participants_only_until_assignments_exis
     ExpertAssignment.objects.create(expertise=work, employee=actor, actor=actor.user,
                                     started_at=timezone.now(), ended_at=timezone.now(), reason='Окончено')
     book = workbook(client.get(URL)); assert book.active.max_row == 3; book.close()
+
+def test_projected_registry_returns_only_selected_columns_and_preserves_filters(registry, grant):
+    client, actor, department, _, create = registry
+    grant(actor, 'issue.view', 'departments', departments=[department])
+    first = create(state='completed')
+    historical(first, actor, completed_on=date(2026, 2, 13), issued_on=date(2026, 4, 2))
+    second = create(152, state='completed')
+    historical(second, actor, completed_on=date(2026, 2, 12), issued_on=date(2026, 4, 3))
+    create(153, state='completed')
+    url = '/api/v1/expertises/registry/'
+    response = client.get(url, {
+        'fields': 'registration_number,issued_on,calendar_days', 'ordering': '-issued_on',
+        'issued_from': '2026-04-02', 'issued_to': '2026-04-03',
+    })
+    assert response.status_code == 200
+    assert response.json()['results'] == [
+        {'id': str(second.id), 'registration_number': '152/4-1-26', 'issued_on': '2026-04-03', 'calendar_days': 1},
+        {'id': str(first.id), 'registration_number': '151/4-1-26', 'issued_on': '2026-04-02', 'calendar_days': 2},
+    ]
+    filters = {'issued_from': '2026-04-03', 'issued_to': '2026-04-03', 'department_id': str(department.id)}
+    hidden = client.get(url, {'fields': 'registration_number', **filters}).json()
+    assert hidden['results'] == [{'id': str(second.id), 'registration_number': '152/4-1-26'}]
+    book = workbook(client.get(URL, filters))
+    assert book.active['B4'].value == '152/4-1-26'
+    assert book.active.max_row == 4
+    book.close()
+
+
+def test_issue_column_and_missing_filter_obey_active_assignment_scope(registry, grant):
+    client, actor, _, _, create = registry
+    grant(actor, 'issue.view', 'own')
+    inaccessible = create(state='completed')
+    history = historical(inaccessible, actor, issued_on=date(2026, 4, 2))
+    HistoricalParticipant.objects.create(history=history, employee=actor)
+    visible = create(152)
+    ExpertAssignment.objects.create(expertise=visible, employee=actor, actor=actor.user, started_at=timezone.now(), reason='')
+    url = '/api/v1/expertises/registry/'
+    params = {'fields': 'issued_on', 'ordering': '-issued_on'}
+    results = client.get(url, params).json()['results']
+    assert {row['id']: row['issued_on'] for row in results} == {str(inaccessible.id): None, str(visible.id): None}
+    missing = client.get(url, {**params, 'issued_missing': 'true'}).json()
+    assert missing['results'] == [{'id': str(visible.id), 'issued_on': None}]
+    assert client.get(url, {**params, 'issued_from': '2026-04-02'}).json()['count'] == 0
+
+def test_projected_amount_keeps_the_exact_decimal_and_supports_range_filter(registry):
+    client, actor, _, _, create = registry
+    work = create(state='completed')
+    historical(work, actor, amount=Decimal('9999999999999999.99'))
+    create(152)
+    response = client.get('/api/v1/expertises/registry/', {
+        'fields': 'amount', 'f_amount_min': '9999999999999999.98', 'ordering': '-amount',
+    })
+    assert response.status_code == 200
+    assert response.json()['results'] == [{'id': str(work.id), 'amount': '9999999999999999.99'}]
+
+
+@pytest.mark.parametrize('filter_name', ['search', 'f_material'])
+def test_registry_finds_cyrillic_text_regardless_of_case(registry, filter_name):
+    client, _, _, _, create = registry
+    work = create()
+    work.material.title = 'Материал про Ёлку'
+    work.material.save(update_fields=['title'])
+    create(152)
+
+    response = client.get('/api/v1/expertises/registry/', {
+        'fields': 'registration_number', filter_name: 'ёлКу',
+    })
+
+    assert response.status_code == 200
+    assert response.json()['results'] == [{'id': str(work.id), 'registration_number': work.registration_number}]
+
+
+def test_registry_distinguishes_yes_no_and_unknown_for_timing_flags(registry):
+    client, actor, _, _, create = registry
+    notified, requested, unknown = create(), create(152), create(153)
+    WorkTimingFacts.objects.create(expertise=notified, created_by=actor.user, notification_sent=True,
+                                   notification_on=date(2026, 2, 13), extension_requested=False)
+    WorkTimingFacts.objects.create(expertise=requested, created_by=actor.user, notification_sent=False,
+                                   extension_requested=True, request_on=date(2026, 2, 14))
+    url = '/api/v1/expertises/registry/'
+    fields = 'notification_sent,extension_requested'
+    response = client.get(url, {'fields': fields})
+    assert response.status_code == 200
+    assert {row['id']: (row['notification_sent'], row['extension_requested']) for row in response.json()['results']} == {
+        str(notified.id): (True, False),
+        str(requested.id): (False, True),
+        str(unknown.id): (None, None),
+    }
+    for field, yes, no in (('notification_sent', notified, requested), ('extension_requested', requested, notified)):
+        for value, expected in (('true', yes), ('false', no), ('unknown', unknown)):
+            filtered = client.get(url, {'fields': 'registration_number', f'f_{field}': value})
+            assert filtered.status_code == 200
+            assert [row['id'] for row in filtered.json()['results']] == [str(expected.id)]
+
+
+def test_registry_unresolved_reasons_follow_the_result_used_in_excel(registry):
+    client, actor, _, _, create = registry
+    missing = UnresolvedQuestionReason.objects.create(code='missing', name='Недостаточно материалов')
+    unsuitable = UnresolvedQuestionReason.objects.create(code='unsuitable', name='Непригодный объект')
+
+    closed = create(state='completed')
+    accepted = ResultRevision.objects.create(expertise=closed, actor=actor.user, number=1)
+    UnresolvedAllocation.objects.create(result=accepted, reason=unsuitable, count=1)
+    UnresolvedAllocation.objects.create(result=accepted, reason=missing, count=2, comment='Требуется оригинал')
+    WorkClosure.objects.create(expertise=closed, actor=actor.user, number=1, kind='completed',
+                               ended_on=date(2026, 2, 17), result=accepted)
+    draft = ResultRevision.objects.create(expertise=closed, actor=actor.user, number=2)
+    UnresolvedAllocation.objects.create(result=draft, reason=missing, count=8, comment='Непринятый черновик')
+
+    current = create(152)
+    historical(current, actor, unresolved_reason_raw='Старая причина')
+    latest = ResultRevision.objects.create(expertise=current, actor=actor.user, number=1)
+    UnresolvedAllocation.objects.create(result=latest, reason=missing, count=3)
+
+    imported = create(153)
+    historical(imported, actor, unresolved_reason_raw='Архивная причина', unresolved_note='Примечание')
+    mapped = create(154)
+    history = historical(mapped, actor, unresolved_reason_raw='Заменённая причина', unresolved_note='Пояснение')
+    HistoricalUnresolvedAllocation.objects.create(history=history, reason=unsuitable, count=1)
+
+    returned = create(155, state='without_execution')
+    historical(returned, actor, unresolved_reason_raw='Причина до возврата')
+    WorkClosure.objects.create(expertise=returned, actor=actor.user, number=1, kind='without_execution',
+                               ended_on=date(2026, 2, 18))
+
+    url = '/api/v1/expertises/registry/'
+    expected = {
+        closed.registration_number: 'Недостаточно материалов: 2 — Требуется оригинал\nНепригодный объект: 1',
+        current.registration_number: 'Недостаточно материалов: 3',
+        imported.registration_number: 'Архивная причина\nПримечание',
+        mapped.registration_number: 'Непригодный объект: 1\nПояснение',
+        returned.registration_number: None,
+    }
+    response = client.get(url, {'fields': 'registration_number,unresolved_reason'})
+    assert response.status_code == 200
+    assert {row['registration_number']: row['unresolved_reason'] for row in response.json()['results']} == expected
+    book = workbook(client.get(URL))
+    assert {row[1]: row[20] for row in book.active.iter_rows(min_row=4, values_only=True)} == expected
+    book.close()
+
+    params = {'f_unresolved_reason': 'неПРИгодный', 'ordering': '-registration_number'}
+    filtered = client.get(url, {'fields': 'registration_number', **params})
+    assert filtered.status_code == 200
+    assert [row['id'] for row in filtered.json()['results']] == [str(mapped.id), str(closed.id)]
+    book = workbook(client.get(URL, params))
+    assert [row[1] for row in book.active.iter_rows(min_row=4, values_only=True)] == [mapped.registration_number, closed.registration_number]
+    book.close()

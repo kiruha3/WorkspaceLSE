@@ -44,7 +44,7 @@ class ExpertiseListView(GenericAPIView):
         scopes=permission_scopes(request.user)
         queryset=expertise_scope_queryset(request.user,"expertise.view",scopes)
         from .ordering import ordered_registry
-        ordered=ordered_registry(filter_registry(queryset,request.query_params),request.query_params)
+        ordered=ordered_registry(filter_registry(queryset, request.query_params, request.user, scopes), request.query_params, request.user, scopes)
         if isinstance(ordered,list):
             selected=self.paginate_queryset(ordered)
             keyed={item.pk:item for item in loaded(Expertise.objects.filter(pk__in=[item.pk for item in selected]))}

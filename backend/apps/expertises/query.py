@@ -2,10 +2,11 @@
 from django.db.models import Q
 from .calendar_query import filter_calendar_days
 from .serializers import WorkFilters
+from .registry_columns import annotated_issuance, column_filters, registry_contains
 
 
-def filter_registry(queryset, params):
-    form = WorkFilters(data=params)
+def filter_registry(queryset, params, user, scopes):
+    form = WorkFilters(data=dict(params.items()))
     form.is_valid(raise_exception=True)
     filters = form.validated_data
     for field in ('department_id', 'specialty_id'):
@@ -25,5 +26,13 @@ def filter_registry(queryset, params):
         queryset = queryset.filter(state=filters['state'])
     queryset = filter_calendar_days(queryset, filters)
     if search := filters.get('search'):
-        queryset = queryset.filter(Q(registration_number__icontains=search) | Q(material__title__icontains=search))
+        queryset = queryset.filter(registry_contains('registration_number', search) | registry_contains('material__title', search))
+    issued = {f'_registry_issued_on__{lookup}': filters[key]
+              for key, lookup in (('issued_from', 'gte'), ('issued_to', 'lte')) if key in filters}
+    if 'issued_missing' in filters:
+        issued['_registry_issued_on__isnull'] = filters['issued_missing']
+    if issued:
+        queryset = annotated_issuance(queryset, user, scopes).filter(_registry_issue_visible=True, **issued)
+    if any(key.startswith('f_') for key in params):
+        queryset = column_filters(queryset, params, user, scopes)
     return queryset.distinct()

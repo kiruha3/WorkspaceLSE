@@ -61,13 +61,19 @@ class WorkFilters(serializers.Serializer):
     employee_id = serializers.UUIDField(required=False)
     received_from = serializers.DateField(required=False)
     received_to = serializers.DateField(required=False)
+    issued_from = serializers.DateField(required=False)
+    issued_to = serializers.DateField(required=False)
+    issued_missing = serializers.BooleanField(required=False)
     state = serializers.ChoiceField(choices=["in_progress","suspended","completed","without_execution"],required=False)
     calendar_days_min=serializers.IntegerField(min_value=0,max_value=365000,required=False)
     calendar_days_max=serializers.IntegerField(min_value=0,max_value=365000,required=False)
 
     def validate(self, data):
-        if data.get("received_from") and data.get("received_to") and data["received_from"]>data["received_to"]:
-            raise serializers.ValidationError({"received_to":"Конец периода раньше начала."})
+        for start, end in (("received_from", "received_to"), ("issued_from", "issued_to")):
+            if start in data and end in data and data[start] > data[end]:
+                raise serializers.ValidationError({end: "Конец периода раньше начала."})
+        if data.get("issued_missing") and ("issued_from" in data or "issued_to" in data):
+            raise serializers.ValidationError({"issued_missing": "Выберите диапазон или отсутствие даты выдачи."})
         if "calendar_days_min" in data and "calendar_days_max" in data and data["calendar_days_min"]>data["calendar_days_max"]:
             raise serializers.ValidationError({"calendar_days_max":"Верхняя граница меньше нижней."})
         return data
