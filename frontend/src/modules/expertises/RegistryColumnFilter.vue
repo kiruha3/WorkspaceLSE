@@ -17,9 +17,8 @@ const position = ref({ left: '12px', top: '12px' })
 
 function locate() {
   const box = props.anchor?.getBoundingClientRect()
-  if (!box) return
-  const width = form.value?.offsetWidth || 280
-  const height = form.value?.offsetHeight || 200
+  if (!box || !form.value) return
+  const { offsetWidth: width, offsetHeight: height } = form.value
   const top = box.bottom + height + 12 <= window.innerHeight ? box.bottom + 5 : box.top - height - 5
   position.value = {
     left: Math.max(12, Math.min(box.left, window.innerWidth - width - 12)) + 'px',
@@ -75,13 +74,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body" :disabled="!anchor">
-    <form :id="id" ref="form" class="registry-filter-form" :class="anchor ? ['registry-popover', 'card'] : 'inline-filter'"
+  <Teleport :to="anchor?.closest('.main-content') ?? 'body'" :disabled="!anchor">
+    <form :id="id" ref="form" class="registry-filter-form" :class="anchor ? 'registry-popover' : 'inline-filter'"
       data-column-filter :style="anchor ? position : undefined" :role="anchor ? 'dialog' : undefined"
       :aria-label="'Фильтр — ' + column.label" @submit.prevent="apply">
       <strong v-if="anchor">{{ column.label }}</strong>
       <label v-for="field in column.filters" :key="field.name">
-        {{ field.label }}
+        <span :class="{ 'sr-only': anchor && field.label === column.label }">{{ field.label }}</span>
         <select v-if="field.type === 'select'" v-model="draft[field.name]" :name="field.name">
           <option value="">{{ field.source && loadingOptions ? 'Загрузка…' : 'Все значения' }}</option>
           <option v-for="item in field.options ?? options[field.source ?? ''] ?? []" :key="item.value" :value="item.value">{{ item.label }}</option>
@@ -100,8 +99,23 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.registry-popover { position: fixed; z-index: 40; width: min(292px, calc(100vw - 24px)); box-sizing: border-box; max-height: calc(100dvh - 24px); overflow: auto; margin: 0; padding: 14px; display: grid; gap: 10px; box-shadow: 0 7px 22px #17231028; }
 .registry-filter-form { display: grid; gap: 8px; }
+.registry-popover {
+  position: fixed;
+  z-index: 40;
+  width: min(240px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  box-sizing: border-box;
+  margin: 0;
+  padding: 10px;
+  gap: 7px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px #17231028;
+}
 .inline-filter { padding: 8px 10px 12px 25px; }
 .registry-filter-form label { display: grid; gap: 4px; font-size: 13px; }
 .filter-actions { display: flex; flex-wrap: wrap; gap: 8px; }
