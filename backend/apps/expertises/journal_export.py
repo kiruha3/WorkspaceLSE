@@ -127,7 +127,6 @@ def journal_values(work, ordinal, as_of, *, can_view_issue=False):
         else:
             notes = joined(notes, delivery)
             delivery = marker
-    result_reference = f'{result_label} {registration} от {end:%d.%m.%Y}' if result_label and end else None
     through = end if closed else as_of
     return [
         raw.get('A') if history else ordinal,
@@ -140,7 +139,7 @@ def journal_values(work, ordinal, as_of, *, can_view_issue=False):
         *(getattr(result_facts, field, None) for field in ('questions','categorical','probable','unresolved')),
         unresolved_reason, exact_amount(history.amount) if history else None, notes, delivery, raw.get('Y'),
         max((through - work.receipt.received_at).days + 1, 0) if through else None,
-        result_reference, raw.get('AB'),
+        None, raw.get('AB'),
     ]
 
 
@@ -189,6 +188,15 @@ def build_journal(queryset, *, issue_material_ids=()):
                 cell.number_format = '@'
             cell.font = Font(name='Arial', size=10)
             cell.alignment = Alignment(vertical='top', wrap_text=True)
+        number, kind, ended_on = (f'{column}{row_number}' for column in ('B', 'O', 'P'))
+        formatted_date = (
+            f'TEXT(DAY({ended_on}),"00")&"."&TEXT(MONTH({ended_on}),"00")&"."&'
+            f'TEXT(YEAR({ended_on}),"0000")'
+        )
+        sheet[f'AA{row_number}'] = (
+            f'=IF(OR({number}="",{kind}="",{ended_on}=""),"",'
+            f'{kind}&" от "&{formatted_date}&" № "&{number})'
+        )
         for column in ('C', 'P'):
             sheet[f'{column}{row_number}'].number_format = 'DD.MM.YYYY'
         sheet[f'V{row_number}'].number_format = '#,##0.00'

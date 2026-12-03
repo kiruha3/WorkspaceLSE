@@ -6,6 +6,7 @@ import pytest
 from django.test import Client
 from django.utils import timezone
 from openpyxl import load_workbook
+from openpyxl.formula.tokenizer import Tokenizer
 from openpyxl.worksheet.worksheet import Worksheet
 
 from apps.documents.models import Document
@@ -134,8 +135,7 @@ def test_export_uses_current_records_and_only_falls_back_for_unmapped_cells(regi
     assert sheet['Y4'].value == '=HYPERLINK("https://invalid")' and sheet['Y4'].data_type == 's'
     assert sheet['AB4'].value == 'свободная отметка'
     assert sheet['Z4'].value == 50
-    assert sheet['AA4'].value == 'Заключение эксперта 151/4-1-26 от 02.04.2026'
-    assert not any(cell.data_type == 'f' for row in sheet for cell in row)
+    assert [cell.coordinate for row in sheet for cell in row if cell.data_type == 'f'] == ['AA4']
     book.close()
 
 
@@ -268,7 +268,26 @@ def test_export_does_not_resurrect_historical_experts_after_assignments_end(regi
     book = workbook(client.get(URL))
     assert book.active['L4'].value is None
     assert book.active['P4'].value is None
-    assert book.active['AA4'].value is None
+    book.close()
+
+
+def test_export_result_formulas_reference_the_current_row_after_filtering_and_sorting(registry):
+    client, actor, _, _, create = registry
+    completed = create(151, state='completed')
+    historical(completed, actor, completed_on=date(2026, 3, 6), result_kind='expert_conclusion')
+    create(152, state='in_progress')
+    create(160, state='in_progress')
+
+    book = workbook(client.get(URL, {'search': 'Материал 15', 'ordering': 'registration_number'}))
+    sheet = book.active
+    assert [sheet['B4'].value, sheet['B5'].value] == ['151/4-1-26', '152/4-1-26']
+    assert sheet.max_row == 5
+    assert sheet['P5'].value is None
+    for row_number in (4, 5):
+        result = sheet[f'AA{row_number}']
+        assert result.data_type == 'f'
+        references = {token.value for token in Tokenizer(result.value).items if token.subtype == 'RANGE'}
+        assert references == {f'B{row_number}', f'O{row_number}', f'P{row_number}'}
     book.close()
 
 
