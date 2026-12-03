@@ -38,6 +38,8 @@ def proposal(row,context=None,people=None):
         if previous_choice:
             for key in ('appointment_nature','is_commission','complex_known','complex_group_key','statistics_confirmed'):
                 choice[key]=previous_choice[key]
+        if nature:=row.facts.get('appointment_nature'):
+            choice['appointment_nature']=nature
         raw=row.facts.get('executor_raw','').strip()
         if previous_choice and raw==previous.facts.get('executor_raw','').strip():
             choice['employee_ids']=previous_choice['employee_ids']
@@ -49,6 +51,8 @@ def proposal(row,context=None,people=None):
             blockers.append('Кода специальности нет в справочнике. Требуется сопоставление.')
         if row.raw.get('M') and not row.facts.get('specialty_code'):
             blockers.append('Непустой код специальности не распознан. Требуется подробная сверка.')
+    if row.facts.get('journal_complex') and not (choice['complex_group_key'] or work and work.complex_group_id):
+        blockers.append('В журнале указана комплексная экспертиза. Уточните группу комплекса в подробной сверке.')
     if choice['department_id'] is None:blockers.append('Фактический отдел не сопоставлен.')
     elif classified['classification']!='invalid':
         try:

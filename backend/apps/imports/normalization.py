@@ -7,6 +7,7 @@ from .types import SourceRow,NormalizedRow,Diagnostic
 
 STATES={"завершена":"completed","в работе":"in_progress","приостановлена":"suspended","возврат без исполнения":"without_execution","завершена без исполнения":"without_execution","без исполнения":"without_execution"}
 RESULTS={"заключение эксперта":"expert_conclusion","акт экспертного исследования":"research_act","сндз":"sndz"}
+APPOINTMENT_NATURES={"первичная":"primary","повторная":"repeated","дополнительная":"additional"}
 for spelling in ("невозможности","невозвожности","невозможмности"):
     for ending in ("дать заключение","дачи заключения"):
         RESULTS[f"сообщение о {spelling} {ending}"]="sndz"
@@ -38,7 +39,7 @@ def read_date(value,date_system):
     return value
 
 
-def normalize_rows(rows:list[SourceRow],*,date_system:str)->list[NormalizedRow]:
+def normalize_rows(rows:list[SourceRow],*,date_system:str,has_expertise_types:bool=False)->list[NormalizedRow]:
     result=[]
     for row in rows:
         diagnostics=[]
@@ -111,6 +112,18 @@ def normalize_rows(rows:list[SourceRow],*,date_system:str)->list[NormalizedRow]:
         facts.update(state=state,specialty_code=specialty,received_on=received,source_end_on=end,completed_on=completed,issued_on=issued,result_kind=result_kind,
             complexity_level=number("N",positive=True),questions=number("Q"),categorical=number("R"),probable=number("S"),unresolved=number("T",unresolved=True),
             unresolved_note="СНДЗ" if re.search(r"\s+СНДЗ$",text(row.raw.get("T")),flags=re.I) else "",amount=number("V",money=True),legacy_duration_days=number("Z"))
+        if has_expertise_types and text(row.raw.get("Y")):
+            types={label(part).removesuffix(" экспертиза") for part in re.split(r"[,;\n]+",text(row.raw["Y"])) if text(part)}
+            natures=types & APPOINTMENT_NATURES.keys()
+            unknown_types=types-APPOINTMENT_NATURES.keys()-{"комплексная"}
+            if len(natures)==1 and not unknown_types:
+                facts["appointment_nature"]=APPOINTMENT_NATURES[next(iter(natures))]
+            if len(natures)>1:
+                gap("appointment_nature_conflict",["Y"],"Указано несколько взаимоисключающих видов назначения.","warning")
+            if unknown_types:
+                gap("expertise_type_unknown",["Y"],"Виды экспертизы не удалось однозначно распознать.","warning")
+            if "комплексная" in types:
+                facts["journal_complex"]=True
         for field,column in {"authority_type":"E","authority_name":"F","official":"G","contact":"H","basis_text":"I","case_description":"J","inventory":"K","executor_raw":"L","unresolved_reason_raw":"U","notes":"W","delivery":"X"}.items():facts[field]=text(row.raw.get(column))
         counts=[facts[key] for key in ("categorical","probable","unresolved")]
         known=sum(value for value in counts if value is not None)

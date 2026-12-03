@@ -7,6 +7,24 @@ from apps.imports.source import parse_journal,JournalSourceError
 from journal_samples import csv_source,xlsx_source,row,HEADERS
 
 
+@pytest.mark.parametrize(('kind', 'make_source'), [('csv', csv_source), ('xlsx', xlsx_source)])
+def test_import_reads_three_row_header_and_explicit_expertise_types(kind, make_source):
+    records = [
+        row(Y='Первичная'),
+        row(B='152/4-1-26', Y='Повторная, Комплексная'),
+        row(B='153/4-1-26', Y=''),
+        row(B='154/4-1-26', Y='Первичная, Повторная'),
+    ]
+    source = make_source(records, header_rows=[{'F': 'Заказчик'}, {}, {**HEADERS, 'Y': 'Виды экспертизы'}])
+    parsed = parse_journal(source, f'journal.{kind}')
+    assert [item.source_row for item in parsed.rows] == [4, 5, 6, 7]
+    assert [item.facts.get('appointment_nature') for item in parsed.rows] == ['primary', 'repeated', None, None]
+    assert [item.facts.get('journal_complex') for item in parsed.rows] == [None, True, None, None]
+    assert any(item.code == 'appointment_nature_conflict' for item in parsed.rows[3].diagnostics)
+    legacy = parse_journal(make_source([row(Y='Первичная')]), f'legacy.{kind}')
+    assert 'appointment_nature' not in legacy.rows[0].facts
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("kind",["csv","xlsx"])
 def test_source_preserves_rows_and_original_hash_without_creating_business_objects(kind,django_assert_num_queries):

@@ -89,6 +89,8 @@ def _apply_selection(*,actor,batch_id,selections,reason,key,payload):
                 if identity_blockers(row):raise ValidationError({"selections":f"Строка {row.source_row}: уточните номер, поступление или состояние в источнике."})
                 if row.pk not in previous and row.facts["registration_number"] in existing:
                     raise CommandConflict(f"Номер {row.facts['registration_number']} уже есть в основном реестре. Автоматическое обновление из нового снимка не выполняется.")
+                if row.pk not in previous and row.facts.get('journal_complex') and not selection.complex_group_key:
+                    raise ValidationError({"selections":"Для комплексной экспертизы из журнала укажите группу комплекса."})
                 if selection.complex_group_key and selection.specialty_id is None:raise ValidationError({"selections":"Для явного комплекса нужно уточнить специальность каждой работы."})
             employee=active_employee(actor)
             application=ImportApplication.objects.create(batch=batch,actor=actor,reason=reason)

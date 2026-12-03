@@ -6,7 +6,7 @@ from apps.expertises.models import Expertise, HistoricalWork, HistoricalCorrecti
 from apps.imports.models import ImportApplication, ImportSelection
 from apps.references.models import Specialty
 from application_samples import application_setup, source_batch, selection_body, select_row, apply_rows
-from journal_samples import row
+from journal_samples import HEADERS, row
 
 pytestmark = pytest.mark.django_db
 
@@ -33,6 +33,26 @@ def entry(info, fields=None):
 
 def apply(client, batch, entries, *, key='review-apply'):
     return client.post(f'/api/v1/imports/{batch.pk}/review/', {'selections': entries}, content_type='application/json', HTTP_IDEMPOTENCY_KEY=key)
+
+
+def test_review_imports_appointment_nature_from_journal_and_leaves_blank_unknown(employee_factory, grant, settings, tmp_path):
+    client, actor, _, _ = setup_review(employee_factory, grant, settings, tmp_path)
+    typed = source_batch(actor, [row(N='1', L='', M='', Y='Повторная')], headers={**HEADERS, 'Y': 'Виды экспертизы'})
+    proposal = review(client, typed)['results'][0]
+    change = next(change for change in proposal['changes'] if change['field'] == 'appointment_nature')
+    assert (change['before'], change['after'], change['conflict']) == (None, 'repeated', False)
+    assert apply(client, typed, [entry(proposal, ['appointment_nature'])]).status_code == 201
+    assert Expertise.objects.get().appointment_nature == 'repeated'
+    blank = source_batch(actor, [row(N='1', L='', M='', Y='')], headers={**HEADERS, 'Y': 'Виды экспертизы'})
+    assert not any(change['field'] == 'appointment_nature' for item in review(client, blank)['results'] for change in item['changes'])
+
+
+def test_review_requires_explicit_group_for_complex_journal_entry(employee_factory, grant, settings, tmp_path):
+    client, actor, _, _ = setup_review(employee_factory, grant, settings, tmp_path)
+    source = source_batch(actor, [row(B='152/4-1-26', L='', Y='Комплексная')], headers={**HEADERS, 'Y': 'Виды экспертизы'})
+    proposal = review(client, source)['results'][0]
+    assert proposal['action'] == 'create' and not proposal['eligible']
+    assert any('группу комплекса' in blocker for blocker in proposal['blockers'])
 
 
 def test_review_is_nonmutating_and_specialty_can_be_accepted_alone(employee_factory, grant, settings, tmp_path):

@@ -46,7 +46,7 @@ def source_values(row,selection,*,as_of=None):
         'employee_ids':sorted(selection['employee_ids'])})
 
 
-SOURCE_UPDATE_FIELDS=set(FIELDS)|{'specialty_id','employee_ids','state','received_on','sender_name','historical_number','statistics_confirmed'}
+SOURCE_UPDATE_FIELDS=set(FIELDS)|{'specialty_id','employee_ids','state','received_on','sender_name','historical_number','statistics_confirmed','appointment_nature'}
 
 
 def accepted_source_baseline(work):
@@ -141,9 +141,14 @@ def update_preview(row,work,*,selective=False,proposed_selection=None):
     target_choice=proposed_selection if proposed_selection is not None else selection_data(selected) if selected else {**choice,
         'specialty_id':str(ref.pk) if (ref:=Specialty.objects.filter(code=row.facts.get('specialty_code')).first()) else None,
         'employee_ids':[] if row.facts.get('executor_raw')!=previous.facts.get('executor_raw') else choice['employee_ids']}
-    for field in ('appointment_nature','is_commission','complex_known','complex_group_key'):
+    source_nature=row.facts.get('appointment_nature')
+    if target_choice['appointment_nature']!=choice['appointment_nature'] and not (
+            selective and source_nature and source_nature==target_choice['appointment_nature']):
+        blockers.append('Характер назначения меняется только по явно указанному виду экспертизы из журнала.')
+    for field in ('is_commission','complex_known','complex_group_key'):
         if target_choice[field]!=choice[field]:blockers.append('Состав и комплексность обновлением источника не меняются.');break
     target=source_values(row,target_choice)
+    if selective and not source_nature:target['appointment_nature']=current['appointment_nature']
     result['changes']=[{'field':key,'before':current[key],'after':value} for key,value in target.items() if current[key]!=value]
     if selective:
         result['changes']=[{**change,'conflict':current[change['field']]!=baseline[change['field']]}
@@ -219,8 +224,9 @@ def _apply_updates(*,actor,batch_id,updates,reason,key,payload):
                 if accepted is None or 'state' in accepted:work.state=target['state']
                 if accepted is None or 'specialty_id' in accepted:work.specialty_id=choice.specialty_id
                 if accepted is None or 'historical_number' in accepted:work.historical_number=target['historical_number']
+                if accepted is not None and 'appointment_nature' in accepted:work.appointment_nature=target['appointment_nature']
                 work.version+=1
-                work.save(update_fields=['state','specialty','historical_number','version'])
+                work.save(update_fields=['state','specialty','historical_number','appointment_nature','version'])
                 receipt=work.receipt
                 if accepted is None or accepted & {'received_on','sender_name'}:
                     if accepted is None or 'received_on' in accepted:receipt.received_at=source.facts['received_on']

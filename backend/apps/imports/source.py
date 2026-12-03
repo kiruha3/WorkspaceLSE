@@ -5,12 +5,12 @@ import re
 from collections import Counter
 from datetime import datetime,date
 from io import BytesIO,StringIO
-from itertools import zip_longest
+from itertools import islice,zip_longest
 from pathlib import PureWindowsPath
 from zipfile import ZipFile,BadZipFile
 from xml.etree import ElementTree
 from openpyxl import load_workbook
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import column_index_from_string,get_column_letter
 from openpyxl.utils.cell import coordinate_to_tuple
 from .types import SourceRow,ParsedJournal
 from .normalization import normalize_rows
@@ -19,7 +19,7 @@ MAX_FILE_BYTES=20*1024*1024
 MAX_EXPANDED_BYTES=64*1024*1024
 MAX_ROWS=10003
 MAX_COLUMNS=128
-PARSER_VERSION="journal-2026-v1"
+PARSER_VERSION="journal-2026-v2"
 HEADERS={"B":"№","C":"Дата","D":"состояние","K":"Материалы","M":"N спец.","N":"категория сложности","P":"Дата окончания","V":"Цена"}
 
 
@@ -35,23 +35,26 @@ def cell_text(value):
 
 
 def source_rows(records):
+    records=iter(records)
+    headings=[values for values,_ in islice(records,3)]
+    def has_heading(column,label):
+        position=column_index_from_string(column)-1
+        expected=re.sub(r"\s+","",label).casefold()
+        return any(position<len(values) and re.sub(r"\s+","",str(values[position] or "")).casefold()==expected for values in headings)
+    if any(not has_heading(column,label) for column,label in HEADERS.items()):
+        raise JournalSourceError("Не распознаны заголовки первого листа журнала.")
     rows=[]
-    for index,(values,formulas) in enumerate(records,1):
+    for index,(values,formulas) in enumerate(records,4):
         if index>MAX_ROWS:raise JournalSourceError("В источнике больше допустимых строк.")
         # Ignore style-only trailing cells, but never discard nonempty columns.
         if len(values)>MAX_COLUMNS and any(value is not None and str(value)!="" for value in values[MAX_COLUMNS:]):raise JournalSourceError("В источнике больше допустимых колонок.")
-        if index==1:
-            header={get_column_letter(i+1):value for i,value in enumerate(values)}
-            clean=lambda value:re.sub(r"\s+","",str(value or "")).casefold()
-            if any(clean(header.get(column))!=clean(label) for column,label in HEADERS.items()):raise JournalSourceError("Не распознаны заголовки первого листа журнала.")
-        if index<=3:continue
         raw={get_column_letter(i+1):cell_text(values[i]) if i<len(values) else None for i in range(28)}
         # A and computed Z/AA/AB alone are template placeholders, not records.
         if not any(str(raw.get(column) or "").strip() or column in formulas for column in (get_column_letter(i+1) for i in range(1,24))):continue
         extra={get_column_letter(i+1):cell_text(value) for i,value in enumerate(values) if i>=28 and value is not None and str(value)!=""}
         rows.append(SourceRow(index,raw,formulas,extra))
     if not rows:raise JournalSourceError("В первом листе нет строк журнала.")
-    return rows
+    return rows,has_heading("Y","Виды экспертизы")
 
 
 def read_csv(content):
@@ -140,8 +143,8 @@ def parse_journal(content:bytes,filename:str)->ParsedJournal:
     name=PureWindowsPath(filename).name
     kind=PureWindowsPath(name).suffix.casefold().lstrip(".")
     if kind not in ("csv","xlsx"):raise JournalSourceError("Поддерживаются только XLSX и CSV.")
-    source,sheet,epoch=read_csv(content) if kind=="csv" else read_xlsx(content)
-    rows=normalize_rows(source,date_system=epoch)
+    (source,has_expertise_types),sheet,epoch=read_csv(content) if kind=="csv" else read_xlsx(content)
+    rows=normalize_rows(source,date_system=epoch,has_expertise_types=has_expertise_types)
     summary={"row_count":len(rows),"error_rows":sum(not row.normalization_complete for row in rows),"warning_rows":sum(any(item.severity=="warning" for item in row.diagnostics) for row in rows),
         "diagnostic_counts":dict(Counter(item.code for row in rows for item in row.diagnostics)),"state_counts":dict(Counter(row.facts["state"] or "unknown" for row in rows))}
     return ParsedJournal(name,kind,epoch,hashlib.sha256(content).hexdigest(),sheet,PARSER_VERSION,rows,summary)

@@ -18,8 +18,8 @@ def application_setup(employee_factory,grant,settings,tmp_path,rows=None):
     return client,actor,batch,department,specialty
 
 
-def source_batch(actor,rows):
-    content=csv_source(rows)
+def source_batch(actor,rows,*,headers=None):
+    content=csv_source(rows,headers=headers)
     stored=persist_preview(actor=actor.user,parsed=parse_journal(content,"DEMO-application.csv"),content=content,reason="ДЕМО · источник")
     return ImportBatch.objects.get(pk=stored.receipt["batch_id"])
 

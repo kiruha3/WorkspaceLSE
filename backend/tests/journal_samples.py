@@ -11,16 +11,18 @@ def row(**overrides):
     return {"B":"151/4-1-26","C":"12.02.2026","D":"Завершена","L":"ДЕМО А.А.","M":"18.1.","O":"Заключение эксперта","P":"06.03.2026",**overrides}
 
 
-def csv_source(rows=None,*,delimiter=",",headers=None):
+def csv_source(rows=None,*,delimiter=",",headers=None,header_rows=None):
     out=StringIO(newline="")
     writer=csv.writer(out,delimiter=delimiter)
-    for item in [HEADERS if headers is None else headers,{}, {},*(rows if rows is not None else [row()])]:
+    headings=header_rows if header_rows is not None else (HEADERS if headers is None else headers,{}, {})
+    for item in [*headings,*(rows if rows is not None else [row()])]:
         writer.writerow([item.get(column,"") for column in COLUMNS[:max(28,max((COLUMNS.index(column)+1 for column in item),default=0))]])
     return out.getvalue().encode("utf-8-sig")
 
 
-def xlsx_source(rows=None,*,date1904=False,second_sheet=True,formula=None,extra_xml=None,dimension=None,date_styles=None):
-    records=[HEADERS,{}, {},*(rows if rows is not None else [row()])]
+def xlsx_source(rows=None,*,date1904=False,second_sheet=True,formula=None,extra_xml=None,dimension=None,date_styles=None,header_rows=None):
+    headings=header_rows if header_rows is not None else (HEADERS,{}, {})
+    records=[*headings,*(rows if rows is not None else [row()])]
     xmlrows=[]
     for number,item in enumerate(records,1):
         cells=[]
