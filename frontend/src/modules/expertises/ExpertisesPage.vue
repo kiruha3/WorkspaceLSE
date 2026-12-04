@@ -20,6 +20,9 @@ const api = useApi(), route = useRoute(), router = useRouter(), session = useSes
 const requests = new LatestRequest(), optionRequests = new LatestRequest(), downloads = new LatestRequest()
 const canExport = computed(() => session.can('expertise.view') && session.can('expertise.export'))
 const canViewIssue = computed(() => session.can('issue.view'))
+const registryAccess = computed(() => JSON.stringify([
+  session.user?.id, session.user?.access['expertise.view'], session.user?.access['issue.view'],
+]))
 const { available, visible, fields, autoWidth, toggleAutoWidth, show, pin, reorder, reset } = useRegistryColumns(
   computed(() => session.user?.id ?? ''),
   canViewIssue,
@@ -193,7 +196,6 @@ async function load() {
   liveSearch.cancel()
   loading.value = true
   error.value = null
-  rows.value = []
   expanded.value = null
   const query = new URLSearchParams({ ...orderingParams(ordering.value), ...applied.value, fields: fields.value })
   try {
@@ -208,7 +210,14 @@ async function load() {
       loading.value = false
     })
   } catch (cause) {
-    error.value = cause
+    if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) rows.value = []
+    if (cause instanceof ApiError && (cause.status === 408 || cause.status === 504)) {
+      error.value = new ApiError(cause.status, 'registry_timeout', 'Сервер не успел вернуть список экспертиз. Повторите загрузку.')
+    } else if (cause instanceof TypeError) {
+      error.value = new Error('Не удалось получить список экспертиз. Проверьте соединение и повторите загрузку.')
+    } else {
+      error.value = cause
+    }
     loading.value = false
   }
 }
@@ -294,7 +303,15 @@ watch(() => route.fullPath, () => {
   if (available.value.some(column => activeFilterKeys.value.has(column.key) && column.filters.some(field => field.source))) void loadOptions()
   void load()
 })
-watch(fields, () => { if (route.path === '/expertises') void load() })
+watch([fields, registryAccess], ([, access], [, previousAccess]) => {
+  if (access !== previousAccess) {
+    requests.cancel()
+    rows.value = []
+    loading.value = false
+    error.value = null
+  }
+  if (route.path === '/expertises' && session.can('expertise.view')) void load()
+})
 watch(scrollArea, element => {
   resizeObserver?.disconnect()
   if (!element) return
@@ -352,6 +369,10 @@ onBeforeUnmount(() => {
 
       <ApiMessage :error="refsError" />
       <ApiMessage :error="error" />
+      <div v-if="error || (loading && rows.length)" class="registry-refresh">
+        <p v-if="rows.length" class="muted compact" role="status">{{ loading ? 'Обновляем список. Показана предыдущая выборка.' : 'Показана предыдущая выборка.' }}</p>
+        <button v-if="error && !loading" data-retry-registry type="button" @click="load">Повторить загрузку списка</button>
+      </div>
       <div class="registry-grid">
         <div class="registry-grid-side grid-filters">
           <RegistrySidePanel v-if="toolbarPanel === 'filters'" id="registry-filters-panel" title="Фильтрация" @close="dismissPanel">
@@ -384,7 +405,7 @@ onBeforeUnmount(() => {
             </div>
           </RegistrySidePanel>
         </div>
-        <div v-if="!error" ref="scrollArea" class="table-scroll registry-scroll" tabindex="0" role="region"
+        <div v-if="!error || rows.length" ref="scrollArea" class="table-scroll registry-scroll" tabindex="0" role="region"
           aria-label="Список экспертиз" :aria-busy="loading" @scroll="closeColumnFilter()">
           <SortableTable :rows="rows" :columns="tableColumns" :ordering="ordering" @update:ordering="sortTable">
             <template #header-after="{ column }">
@@ -421,7 +442,7 @@ onBeforeUnmount(() => {
                   <span v-else class="cell-text" :title="displayValue(column, item[column.key])">{{ displayValue(column, item[column.key]) }}</span>
                 </td>
               </tr>
-              <tr v-if="loading"><td :colspan="tableColumns.length" class="state">Загрузка экспертиз…</td></tr>
+              <tr v-if="loading && !tableRows.length"><td :colspan="tableColumns.length" class="state">Загрузка экспертиз…</td></tr>
               <tr v-else-if="!tableRows.length"><td :colspan="tableColumns.length" class="state">Экспертиз по этой выборке нет.</td></tr>
             </template>
           </SortableTable>
@@ -456,7 +477,6 @@ onBeforeUnmount(() => {
           </RegistrySidePanel>
         </div>
       </div>
-      <button v-if="error && !loading" data-retry-registry type="button" @click="load">Повторить загрузку списка</button>
     </section>
     <RegistryColumnFilter v-if="editingColumn && filterAnchor" :key="editingColumn.key" :column="editingColumn" :anchor="filterAnchor"
       :values="applied" :options="filterOptions" :loading-options="loadingOptions" @close="closeColumnFilter()"
@@ -472,6 +492,7 @@ onBeforeUnmount(() => {
   margin-bottom: 8px;
 }
 .registry-toolbar button, .registry-toolbar input { min-height: 36px; padding-block: 6px; }
+.registry-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .registry-toolbar .registry-toolbar-icon { position: relative; display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; }
 .registry-toolbar-icon svg { width: 16px; height: 16px; }
 .registry-filter-button { grid-area: filters; justify-self: start; margin-inline-end: 8px; }

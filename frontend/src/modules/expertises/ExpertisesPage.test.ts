@@ -68,6 +68,53 @@ describe('expertise registry', () => {
     expect(wrapper.findAll('[data-open-expertise]')).toHaveLength(1)
     wrapper.unmount()
   })
+  it('keeps the previous selection during a refresh and a timeout until a manual retry succeeds', async () => {
+    let registryCalls = 0
+    let finishRefresh!: (response: Response) => void
+    const client = new ApiClient(async input => {
+      if (!String(input).includes('/expertises/registry/')) return json(page([]))
+      registryCalls++
+      if (registryCalls === 2) return new Promise(resolve => { finishRefresh = resolve })
+      return json(page(registryCalls === 1 ? [expertise] : [{ ...expertise, registration_number: '152/4-1-26' }]))
+    })
+    const router = await testRouter('/expertises')
+    const wrapper = mount(ExpertisesPage, { global: { plugins: [sessionWith('expertise.view'), router], provide: { [apiKey as symbol]: client } } })
+    try {
+      await flushPromises()
+      await router.replace({ path: '/expertises', query: { search: '152' } })
+      await flushPromises()
+      expect(wrapper.get('[data-open-expertise]').text()).toBe(expertise.registration_number)
+      expect(wrapper.get('[role="status"]').text()).toContain('предыдущая выборка')
+
+      finishRefresh(json({ message: 'Истекло время ожидания.' }, 504))
+      await flushPromises()
+      expect(wrapper.get('[data-open-expertise]').text()).toBe(expertise.registration_number)
+      expect(wrapper.get('[role="status"]').text()).toContain('предыдущая выборка')
+      expect(wrapper.get('[role="alert"]').text()).toContain('не успел вернуть список')
+      expect(registryCalls).toBe(2)
+
+      await wrapper.get('[data-retry-registry]').trigger('click')
+      await flushPromises()
+      expect(registryCalls).toBe(3)
+      expect(wrapper.get('[data-open-expertise]').text()).toBe('152/4-1-26')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+  it.each([401, 403])('clears previously loaded rows when a refresh returns %i', async status => {
+    const client = new ApiClient(async input => String(input).includes('search=152')
+      ? json({ code: 'permission_denied', message: 'Нет доступа.' }, status)
+      : json(page([expertise])))
+    const router = await testRouter('/expertises')
+    const wrapper = mount(ExpertisesPage, { global: { plugins: [sessionWith('expertise.view'), router], provide: { [apiKey as symbol]: client } } })
+    try {
+      await flushPromises()
+      expect(wrapper.find('[data-open-expertise]').exists()).toBe(true)
+      await router.replace({ path: '/expertises', query: { search: '152' } })
+      await flushPromises()
+      expect(wrapper.find('[data-open-expertise]').exists()).toBe(false)
+      expect(wrapper.get('[role="alert"]').text()).toContain('Нет доступа.')
+    } finally { wrapper.unmount() }
+  })
   it('cycles server sorting without page parameters and preserves filters and return links',async()=>{
     const paths:string[]=[]
     const client=new ApiClient(async input=>{const path=String(input);paths.push(path);if(path.includes('filter-options'))return json({employees:[]});return json(page(path.includes('/references/')?[]:[expertise]))})
